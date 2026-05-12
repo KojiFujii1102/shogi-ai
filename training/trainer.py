@@ -31,6 +31,7 @@ class Trainer:
         total_loss = 0.0
         total_policy_loss = 0.0
         total_value_loss = 0.0
+        print(f"  [学習開始] {num_batches}バッチ × {batch_size}サンプル", flush=True)
 
         for _ in range(num_batches):
             states, policies, values = buffer.sample(batch_size)
@@ -43,6 +44,9 @@ class Trainer:
 
             # Policy loss: cross-entropy with soft targets
             log_probs = torch.log_softmax(policy_logits, dim=1)
+            # -Inf クランプ: softmax アンダーフローで log が -Inf になると
+            # policy_t=0 との積が 0×(-Inf)=NaN になり損失が壊れる
+            log_probs = log_probs.clamp(min=-100.0)
             # Only compute loss over the model's action size
             min_size = min(log_probs.shape[1], policy_t.shape[1])
             policy_loss = -(policy_t[:, :min_size] * log_probs[:, :min_size]).sum(dim=1).mean()
@@ -62,6 +66,10 @@ class Trainer:
             total_value_loss += value_loss.item()
 
         self.scheduler.step()
+        self.model.eval()
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        print(f"  [学習終了]", flush=True)
         n = num_batches
         metrics = {
             'loss': total_loss / n,
@@ -72,22 +80,32 @@ class Trainer:
 
     def save(self, tag: str = ''):
         name = f"model_{self.iteration:04d}{('_' + tag) if tag else ''}.pt"
-        path = self.models_dir / name
-        torch.save({
+        checkpoint = {
             'iteration': self.iteration,
             'model_state': self.model.state_dict(),
             'optimizer_state': self.optimizer.state_dict(),
-        }, path)
-        # Also save as latest
-        torch.save(self.model.state_dict(), self.models_dir / 'latest.pt')
+            'scheduler_state': self.scheduler.state_dict(),
+        }
+        path = self.models_dir / name
+        torch.save(checkpoint, path)
+        torch.save(checkpoint, self.models_dir / 'latest.pt')
         print(f"Model saved: {path}")
         return path
 
     def load_latest(self) -> bool:
         path = self.models_dir / 'latest.pt'
         if path.exists():
-            self.model.load_state_dict(torch.load(path, map_location=self.device))
+            data = torch.load(path, map_location=self.device, weights_only=False)
+            if isinstance(data, dict) and 'model_state' in data:
+                self.model.load_state_dict(data['model_state'])
+                self.optimizer.load_state_dict(data['optimizer_state'])
+                if 'scheduler_state' in data:
+                    self.scheduler.load_state_dict(data['scheduler_state'])
+                self.iteration = data.get('iteration', 0)
+            else:
+                # Legacy: plain state dict (no optimizer state)
+                self.model.load_state_dict(data)
             self.model.to(self.device)
-            print(f"Model loaded from {path}")
+            print(f"Model loaded from {path} (iteration {self.iteration})")
             return True
         return False

@@ -5,6 +5,20 @@ from pathlib import Path
 from collections import deque
 from typing import List, Tuple
 
+ACTION_SIZE = 81 * 81 * 2 + 7 * 81  # 13689
+
+
+def _to_dense_policy(p) -> np.ndarray:
+    """Convert any policy format to dense float32."""
+    if isinstance(p, tuple):
+        # Sparse format: (int16 indices, float16 probs)
+        dense = np.zeros(ACTION_SIZE, dtype=np.float32)
+        idx_arr, prob_arr = p
+        dense[idx_arr.astype(np.int32)] = prob_arr.astype(np.float32)
+        return dense
+    # Legacy dense format (float16 or float32)
+    return p.astype(np.float32)
+
 
 class ReplayBuffer:
     def __init__(self, max_size: int = 200_000, data_dir: str = 'data'):
@@ -24,7 +38,7 @@ class ReplayBuffer:
         for i in indices:
             s, p, v = self.buffer[i]
             states.append(s)
-            policies.append(p)
+            policies.append(_to_dense_policy(p))
             values.append(v)
         return np.array(states), np.array(policies), np.array(values, dtype=np.float32)
 

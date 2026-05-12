@@ -59,14 +59,23 @@ class Board:
         self.side_to_move = BLACK
         self.move_count = 1
         self._history = []  # list of (squares_copy, hand_copy, move)
+        key = self._position_key()
+        self._position_counts = {key: 1}
 
-    def copy(self) -> 'Board':
+    def _position_key(self) -> bytes:
+        return self.squares.tobytes() + bytes(self.hand[0] + self.hand[1]) + bytes([self.side_to_move])
+
+    def current_repetition_count(self) -> int:
+        return self._position_counts.get(self._position_key(), 1)
+
+    def copy(self, track_repetitions: bool = True) -> 'Board':
         b = Board.__new__(Board)
         b.squares = self.squares.copy()
         b.hand = [self.hand[0][:], self.hand[1][:]]
         b.side_to_move = self.side_to_move
         b.move_count = self.move_count
         b._history = []
+        b._position_counts = self._position_counts.copy() if track_repetitions else {}
         return b
 
     def piece_at(self, row: int, col: int) -> int:
@@ -92,9 +101,9 @@ class Board:
             if pt == PieceType.KNIGHT and to_row >= 7: return True
         return False
 
-    def apply_move(self, move: Move) -> 'Board':
+    def apply_move(self, move: Move, track_repetitions: bool = True) -> 'Board':
         """Return new board after applying move (immutable style)."""
-        b = self.copy()
+        b = self.copy(track_repetitions=track_repetitions)
         b._history = []
 
         color = b.side_to_move
@@ -122,6 +131,8 @@ class Board:
 
         b.side_to_move = opp
         b.move_count += 1
+        key = b._position_key()
+        b._position_counts[key] = b._position_counts.get(key, 0) + 1
         return b
 
     def king_sq(self, color: int) -> Optional[Tuple[int,int]]:
@@ -148,12 +159,53 @@ class Board:
         from .move_gen import generate_legal_moves
         moves = generate_legal_moves(self)
         if not moves:
-            # current side has no moves -> loses
             winner = 1 - self.side_to_move
             return True, winner
-        if self.move_count > 512:
-            return True, None  # draw by repetition / max moves
+        # 千日手: 4回同じ局面 → 引き分け
+        key = self._position_key()
+        if self._position_counts.get(key, 0) >= 4:
+            return True, None
+        if self.move_count > 200:
+            return True, None  # draw by move limit
         return False, None
+
+    def material_winner(self) -> Optional[int]:
+        """Return BLACK, WHITE, or None (tied) by counting piece values on board and in hand."""
+        _board_val = {
+            Piece.B_PAWN: 1,   Piece.W_PAWN: 1,
+            Piece.B_LANCE: 3,  Piece.W_LANCE: 3,
+            Piece.B_KNIGHT: 3, Piece.W_KNIGHT: 3,
+            Piece.B_SILVER: 5, Piece.W_SILVER: 5,
+            Piece.B_GOLD: 6,   Piece.W_GOLD: 6,
+            Piece.B_BISHOP: 8, Piece.W_BISHOP: 8,
+            Piece.B_ROOK: 10,  Piece.W_ROOK: 10,
+            Piece.B_PRO_PAWN: 6,   Piece.W_PRO_PAWN: 6,
+            Piece.B_PRO_LANCE: 6,  Piece.W_PRO_LANCE: 6,
+            Piece.B_PRO_KNIGHT: 6, Piece.W_PRO_KNIGHT: 6,
+            Piece.B_PRO_SILVER: 6, Piece.W_PRO_SILVER: 6,
+            Piece.B_HORSE: 10, Piece.W_HORSE: 10,
+            Piece.B_DRAGON: 12, Piece.W_DRAGON: 12,
+        }
+        _hand_val = [1, 3, 3, 5, 6, 8, 10]  # PAWN,LANCE,KNIGHT,SILVER,GOLD,BISHOP,ROOK
+
+        b_score = w_score = 0
+        for r in range(9):
+            for c in range(9):
+                p = int(self.squares[r][c])
+                val = _board_val.get(p, 0)
+                if piece_color(p) == BLACK:
+                    b_score += val
+                elif piece_color(p) == WHITE:
+                    w_score += val
+        for pt in range(NUM_PIECE_TYPES):
+            b_score += self.hand[BLACK][pt] * _hand_val[pt]
+            w_score += self.hand[WHITE][pt] * _hand_val[pt]
+
+        if b_score > w_score:
+            return BLACK
+        elif w_score > b_score:
+            return WHITE
+        return None
 
     def __repr__(self):
         lines = []

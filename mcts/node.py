@@ -1,18 +1,18 @@
 """MCTS Node for AlphaZero-style search."""
 import math
 import numpy as np
-from typing import Dict, Optional, List
+from typing import Dict, List
 
 C_PUCT = 1.5  # exploration constant
 
 
 class MCTSNode:
-    __slots__ = ['move', 'parent', 'children', 'prior', 'visit_count', 'value_sum', 'is_expanded']
+    __slots__ = ['move', 'board_move', 'children', 'prior', 'visit_count', 'value_sum', 'is_expanded']
 
-    def __init__(self, prior: float, parent: Optional['MCTSNode'] = None, move=None):
-        self.move = move          # Move that led to this node
-        self.parent = parent
-        self.children: Dict[int, 'MCTSNode'] = {}  # action -> child node
+    def __init__(self, prior: float, move=None):
+        self.move = move          # action index that led to this node
+        self.board_move = None    # Move object for direct board.apply_move()
+        self.children: Dict[int, 'MCTSNode'] = {}
         self.prior = prior
         self.visit_count = 0
         self.value_sum = 0.0
@@ -36,32 +36,33 @@ class MCTSNode:
         n = self.visit_count
         for child in self.children.values():
             score = child.ucb_score(n)
+            if score != score:  # NaN guard
+                score = 0.0
             if score > best_score:
                 best_score = score
                 best_child = child
-        assert best_child is not None
+        if best_child is None:
+            best_child = next(iter(self.children.values()))
         return best_child
 
-    def expand(self, actions: List[int], priors: np.ndarray):
+    def expand(self, actions: List[int], priors: np.ndarray, legal_moves=None):
         """Create child nodes from policy network output."""
         self.is_expanded = True
-        for action in actions:
+        for i, action in enumerate(actions):
             if action not in self.children:
-                self.children[action] = MCTSNode(
-                    prior=float(priors[action]),
-                    parent=self,
-                    move=action
-                )
+                child = MCTSNode(prior=float(priors[action]), move=action)
+                if legal_moves is not None:
+                    child.board_move = legal_moves[i]
+                self.children[action] = child
 
-    def backup(self, value: float):
-        """Propagate value up the tree (negamax style)."""
-        node = self
+    @staticmethod
+    def backup_path(path: List['MCTSNode'], value: float):
+        """Propagate value along path (negamax style). No parent references needed."""
         sign = 1.0
-        while node is not None:
+        for node in reversed(path):
             node.visit_count += 1
             node.value_sum += sign * value
             sign = -sign
-            node = node.parent
 
     def get_policy(self, temperature: float = 1.0) -> np.ndarray:
         """Return visit count distribution over children."""

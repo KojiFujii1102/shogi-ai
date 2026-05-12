@@ -20,7 +20,11 @@ def load_model(device: str) -> ShogiNet:
     model = ShogiNet(num_res_blocks=10, channels=128).to(device)
     latest = MODELS_DIR / 'latest.pt'
     if latest.exists():
-        model.load_state_dict(torch.load(latest, map_location=device))
+        data = torch.load(latest, map_location=device)
+        if isinstance(data, dict) and 'model_state' in data:
+            model.load_state_dict(data['model_state'])
+        else:
+            model.load_state_dict(data)
         print(f"Loaded model from {latest}")
     else:
         print("No trained model found. AI will play randomly (untrained network).")

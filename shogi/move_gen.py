@@ -148,19 +148,20 @@ def generate_pseudo_moves(board: 'Board', color: int) -> List[Move]:
     return moves
 
 
-def generate_legal_moves(board: 'Board') -> List[Move]:
+def generate_legal_moves(board: 'Board', _uchifuzume_check: bool = True) -> List[Move]:
     """Generate strictly legal moves (no leaving own king in check)."""
     color = board.side_to_move
     pseudo = generate_pseudo_moves(board, color)
     legal = []
     for mv in pseudo:
-        new_board = board.apply_move(mv)
+        new_board = board.apply_move(mv, track_repetitions=False)
         if not new_board.is_in_check(color):
             # Uchifuzume check: can't drop pawn to give checkmate
-            if mv.is_drop() and mv.drop_piece == PieceType.PAWN:
+            # 再帰は1段階のみ(_uchifuzume_check=False で無効化)して無限再帰を防ぐ
+            if _uchifuzume_check and mv.is_drop() and mv.drop_piece == PieceType.PAWN:
                 opp = 1 - color
                 if new_board.is_in_check(opp):
-                    opp_moves = generate_legal_moves(new_board)
+                    opp_moves = generate_legal_moves(new_board, _uchifuzume_check=False)
                     if not opp_moves:
                         continue  # uchifuzume - illegal
             legal.append(mv)

@@ -1,5 +1,6 @@
 """pygame GUI for Shogi."""
 import sys
+import threading
 import pygame
 import numpy as np
 from typing import Optional, Tuple, List
@@ -49,7 +50,7 @@ BOARD_H = CELL * 9
 WIN_W = PANEL + BOARD_W + PANEL
 WIN_H = TOP + BOARD_H + 40  # bottom margin
 
-THINKING_EVENT = pygame.USEREVENT + 1
+AI_MOVE_EVENT = pygame.USEREVENT + 1
 
 
 class ShogiGUI:
@@ -90,6 +91,26 @@ class ShogiGUI:
         self.ai_thinking = False
         self.promotion_pending: Optional[Tuple[Move, Move]] = None  # (no-promo move, promo move)
         self.move_history: List[str] = []
+        self._check_cache = None   # {BLACK: bool, WHITE: bool}, invalidated on each board change
+        self._ai_callback = None
+
+    def _invalidate_check_cache(self):
+        self._check_cache = None
+
+    def _get_check_cache(self):
+        if self._check_cache is None:
+            self._check_cache = {
+                BLACK: self.board.is_in_check(BLACK),
+                WHITE: self.board.is_in_check(WHITE),
+            }
+        return self._check_cache
+
+    def _launch_ai_thread(self):
+        board_snapshot = self.board  # immutable — safe to capture
+        def _think():
+            move = self._ai_callback(board_snapshot)
+            pygame.event.post(pygame.event.Event(AI_MOVE_EVENT, {'move': move}))
+        threading.Thread(target=_think, daemon=True).start()
 
     def _board_origin(self) -> Tuple[int, int]:
         return (PANEL, TOP)
@@ -129,9 +150,10 @@ class ShogiGUI:
             x, y = self._sq_to_pixel(r, c)
             pygame.draw.rect(self.screen, SELECT_COLOR, (x+1, y+1, CELL-2, CELL-2), 3)
 
-        # King in check
+        # King in check (cached per board state — recomputed only when board changes)
+        in_check = self._get_check_cache()
         for color in (BLACK, WHITE):
-            if self.board.is_in_check(color):
+            if in_check[color]:
                 ksq = self.board.king_sq(color)
                 if ksq:
                     x, y = self._sq_to_pixel(*ksq)
@@ -317,20 +339,20 @@ class ShogiGUI:
         self.board = self.board.apply_move(move)
         self.move_history.append(str(move))
         self.legal_moves = generate_legal_moves(self.board)
+        self._invalidate_check_cache()
         self._check_game_over()
         if not self.game_over:
             self.status_msg = 'AIが考えています...'
             self.ai_thinking = True
-            pygame.time.set_timer(THINKING_EVENT, 50)
+            self._launch_ai_thread()
 
     def _apply_ai_move(self, move: Move):
         self.board = self.board.apply_move(move)
         self.move_history.append(str(move))
         self.legal_moves = generate_legal_moves(self.board)
+        self._invalidate_check_cache()
         self._check_game_over()
         if not self.game_over:
-            player = '先手' if self.board.side_to_move == BLACK else '後手'
-            human = player if self.board.side_to_move == self.human_color else player
             if self.board.side_to_move == self.human_color:
                 self.status_msg = 'あなたの番です'
             else:
@@ -351,8 +373,9 @@ class ShogiGUI:
     def run(self, ai_callback):
         """
         ai_callback: callable(board) -> Move
-        Called when it's the AI's turn.
+        Called when it's the AI's turn. Runs in a background thread.
         """
+        self._ai_callback = ai_callback
         running = True
         promo_rects = None
 
@@ -363,11 +386,10 @@ class ShogiGUI:
                 if event.type == pygame.QUIT:
                     running = False
 
-                elif event.type == THINKING_EVENT and self.ai_thinking:
-                    pygame.time.set_timer(THINKING_EVENT, 0)
+                elif event.type == AI_MOVE_EVENT:
                     self.ai_thinking = False
                     if not self.game_over:
-                        move = ai_callback(self.board)
+                        move = event.move
                         if move:
                             self._apply_ai_move(move)
                         else:

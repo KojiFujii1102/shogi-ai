@@ -1,15 +1,19 @@
 """AlphaZero MCTS search."""
 import numpy as np
-import torch
 from typing import Optional, Tuple, List
 from .node import MCTSNode
 from ..shogi.board import Board, Move
 from ..shogi.move_gen import generate_legal_moves
-from ..network.encoder import board_to_tensor, move_to_action, action_to_move, moves_to_policy_mask
+from ..network.encoder import board_to_tensor, move_to_action, moves_to_policy_mask
 from ..network.model import ShogiNet
 
 DIRICHLET_ALPHA = 0.3
 DIRICHLET_EPSILON = 0.25
+
+
+REPETITION_THRESHOLD = 3   # ゲームでこの回数以上登場した局面はペナルティ
+REPETITION_PENALTY   = -1.0  # 千日手接近ペナルティ値
+DRAW_PENALTY         = -0.3  # シミュレーション内の千日手/手数切れペナルティ値
 
 
 class MCTS:
@@ -17,6 +21,7 @@ class MCTS:
         self.model = model
         self.num_simulations = num_simulations
         self.device = device
+        self._game_pos_counts: dict = {}  # ゲームの局面履歴（千日手回避用）
 
     def _evaluate(self, board: Board) -> Tuple[np.ndarray, float]:
         """Run neural network on board, return (policy, value)."""
@@ -26,25 +31,29 @@ class MCTS:
 
     def _run_simulation(self, root: MCTSNode, board: Board):
         node = root
-        search_board = board.copy()
+        search_board = board  # apply_move is immutable — no copy needed
         path = [node]
 
-        # Selection
+        # Selection: use cached board_move on each node to avoid re-generating legal moves
         while node.is_expanded and node.children:
             node = node.select_child()
             path.append(node)
-            mv_action = node.move
-            legal = generate_legal_moves(search_board)
-            mv = action_to_move(mv_action, search_board, legal)
-            if mv is None:
+            if node.board_move is None:
                 break
-            search_board = search_board.apply_move(mv)
+            search_board = search_board.apply_move(node.board_move, track_repetitions=False)
+
+            # 千日手接近チェック: ゲーム履歴で既に3回登場した局面への移動を嫌う
+            if self._game_pos_counts:
+                key = search_board._position_key()
+                if self._game_pos_counts.get(key, 0) >= REPETITION_THRESHOLD:
+                    MCTSNode.backup_path(path, REPETITION_PENALTY)
+                    return
 
         # Check terminal
         done, winner = search_board.is_game_over()
         if done:
             if winner is None:
-                value = 0.0
+                value = DRAW_PENALTY  # 千日手/手数切れも不利扱い
             else:
                 value = 1.0 if winner == board.side_to_move else -1.0
         else:
@@ -61,14 +70,16 @@ class MCTS:
                     masked_policy = mask / mask.sum()
 
                 actions = [move_to_action(mv, search_board) for mv in legal]
-                node.expand(actions, masked_policy)
+                node.expand(actions, masked_policy, legal)
 
-        # Backup
-        node.backup(value)
+        # Backup along recorded path (no parent references needed)
+        MCTSNode.backup_path(path, value)
 
     def get_action_probs(self, board: Board, temperature: float = 1.0,
-                         add_dirichlet: bool = False) -> Tuple[List[Move], np.ndarray]:
+                         add_dirichlet: bool = False,
+                         game_pos_counts: dict = None) -> Tuple[List[Move], np.ndarray]:
         """Run MCTS and return (legal_moves, probabilities)."""
+        self._game_pos_counts = game_pos_counts or {}
         legal = generate_legal_moves(board)
         if not legal:
             return [], np.array([])
@@ -85,7 +96,7 @@ class MCTS:
 
         root = MCTSNode(prior=1.0)
         actions = [move_to_action(mv, board) for mv in legal]
-        root.expand(actions, masked)
+        root.expand(actions, masked, legal)
         root.visit_count = 1
 
         if add_dirichlet:
@@ -97,8 +108,9 @@ class MCTS:
             self._run_simulation(root, board)
 
         # Build move probability vector
+        action_visits = {a: n.visit_count for a, n in root.children.items()}
         visit_counts = np.array([
-            root.children.get(move_to_action(mv, board), MCTSNode(0)).visit_count
+            action_visits.get(move_to_action(mv, board), 0)
             for mv in legal
         ], dtype=np.float32)
 
